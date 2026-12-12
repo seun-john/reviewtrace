@@ -11,6 +11,7 @@ loading and network access disabled.
 
 from __future__ import annotations
 
+import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -124,6 +125,9 @@ class RawParagraph:
     outline_level: int | None = None
     number: int = 0
     prev_number: int = 0
+    # Footnote/endnote references and superscript numbers ("Nigeria.12"): citation markers
+    # that leave no readable trace in the plain text.
+    citation_marks: int = 0
 
     @property
     def text(self) -> str:
@@ -176,6 +180,17 @@ _INLINE_WRAPPERS = {
     "sdtContent",
 }
 _BLOCK_WRAPPERS = {"customXml", "ins", "del", "moveTo", "moveFrom", "sdtContent"}
+
+
+_SUPERSCRIPT_NUMBER = re.compile(r"^\s*\d{1,3}(?:\s*[,\-–]\s*\d{1,3})*\s*$")
+
+
+def _is_superscript(run: Element) -> bool:
+    rpr = run.find(q(W, "rPr"))
+    if rpr is None:
+        return False
+    va = rpr.find(q(W, "vertAlign"))
+    return va is not None and wattr(va, "val") == "superscript"
 
 
 class _Walker:
@@ -307,6 +322,8 @@ class _Walker:
                     self.story.references.setdefault(cid, rp)
             elif tag in ("drawing", "pict", "object"):
                 rp.has_image = True
+            elif tag in ("footnoteReference", "endnoteReference") and not deleted:
+                rp.citation_marks += 1
             if text is None or text == "":
                 continue
             if deleted:
@@ -314,6 +331,8 @@ class _Walker:
                     change.text += text
                 continue
             rp.parts.append(text)
+            if _SUPERSCRIPT_NUMBER.match(text) and _is_superscript(r):
+                rp.citation_marks += 1
             if change is not None:
                 change.text += text
             for cid in self._open:
