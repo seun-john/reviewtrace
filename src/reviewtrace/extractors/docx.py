@@ -190,6 +190,7 @@ def load_document(
             is_list_item=rp.is_list or sname.lower().startswith("list"),
             has_image=rp.has_image,
             section_id=current.id,
+            citation_marks=rp.citation_marks,
         )
         current.paragraph_numbers.append(rp.number)
         paragraphs.append(para)

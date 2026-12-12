@@ -68,16 +68,29 @@ class AuditReport(BaseModel):
         A comment is decided when it came out RESOLVED, PARTIALLY_RESOLVED or UNRESOLVED.
         NEEDS_REVIEW, NOT_ASSESSABLE and ERROR are undecided. A NOT_ASSESSABLE comment is
         grouped by its category (``not_assessable_explain``) so it is clear what kinds of
-        request cannot be judged.
+        request cannot be judged. Praise and acknowledgements ("Good", "Ok") ask for nothing,
+        so they are left out of ``items`` and counted in ``suppressed`` instead.
         """
+        from reviewtrace.analysis.classifier import is_acknowledgement
+
         reasons: dict[str, int] = {}
         decided = 0
+        praise = 0
         for f in self.findings:
+            issue = self.issue_for(f.issue_id)
+            if (
+                f.status is Status.NOT_ASSESSABLE
+                and issue is not None
+                and not issue.actionable
+                and is_acknowledgement(issue.comment_text)
+            ):
+                # "Good", "Ok", "Well done": nothing to check, so not counted as undecided.
+                praise += 1
+                continue
             if f.status in DECIDED:
                 decided += 1
                 continue
             if f.status is Status.NOT_ASSESSABLE:
-                issue = self.issue_for(f.issue_id)
                 reason = (
                     f"not_assessable_{issue.category.value.lower()}" if issue else "not_assessable"
                 )
@@ -86,12 +99,16 @@ class AuditReport(BaseModel):
             reasons[reason] = reasons.get(reason, 0) + 1
         return {
             "unit": "comments",
-            "items": len(self.findings),
+            "items": len(self.findings) - praise,
             "decided": decided,
-            "undecided": len(self.findings) - decided,
+            "undecided": len(self.findings) - praise - decided,
             "reasons": dict(sorted(reasons.items())),
-            "suppressed": 0,
-            "notes": [],
+            "suppressed": praise,
+            "notes": (
+                [f"{praise} praise or acknowledgement comment(s) left out (nothing to check)"]
+                if praise
+                else []
+            ),
         }
 
     def finding_for(self, issue_id: str) -> Finding | None:

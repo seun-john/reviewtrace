@@ -23,6 +23,7 @@ side effects.
 | CSV formula injection | Cells starting with `= + - @` are prefixed with `'` |
 | Overwriting a source file | Inputs are opened read-only; `--output` and `--out-dir` refuse to write over an input |
 | Path access through the MCP server | Set `REVIEWTRACE_MCP_ROOT` to confine all paths to one directory |
+| Vulnerable dependencies | Floors set above versions with known advisories (`lxml>=6.1`, `mcp>=1.28.1`) |
 | Data leaving the machine | No telemetry, no LLM calls, no API keys. A semantic reviewer must be constructed and passed in explicitly by the caller |
 
 ## Out of scope
