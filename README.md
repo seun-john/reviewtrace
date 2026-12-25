@@ -151,6 +151,20 @@ Check it works:
 reviewtrace --help
 ```
 
+The CLI needs `typer` and `rich`, which `pip install` brings in. The engine itself does not: if
+they are missing you can still run an audit from Python.
+
+```python
+from reviewtrace.core import audit_word_comments
+
+report = audit_word_comments("reviewed.docx", "revised.docx")
+for f in report.findings:
+    print(f.issue_id, f.status.value, f.rationale)
+```
+
+Short supervisor comments ("Rewrite", "Grammar", "Tense", "Source?", "Spell out LGA") are
+understood; the full list is in [docs/statuses-and-confidence.md](docs/statuses-and-confidence.md#comment-phrasings-that-are-understood).
+
 ## Quick start
 
 ```bash
@@ -442,7 +456,11 @@ API exists but is not covered by the test suite.
   reported as `NOT_ASSESSABLE`. Images are not compared; figure requests compare captions only.
 - **Not read:** text boxes, headers/footers, comments in headers/footers, equations, PDFs.
 - **Logical locations, not pages.** Paragraph numbers count non-empty body paragraphs in order;
-  they are not shown by Word. Section numbers come from heading text.
+  they are not shown by Word. Section numbers come from heading text. Page references in a
+  reviewer report ("Pg 12", "Page 3, paragraph 2") are kept only as hints, so quote the text or
+  name the section to locate a comment.
+- **"Throughout" comments** ("Use past tense throughout this chapter", "Remove et al.") are not
+  counted across the whole section; they give `NEEDS_REVIEW`.
 - **Matching is text-similarity based.** A heavily rewritten paragraph can be reported as a
   removal plus an addition.
 - **Comment threads** use Word's `commentsExtended` metadata; documents saved by tools that do

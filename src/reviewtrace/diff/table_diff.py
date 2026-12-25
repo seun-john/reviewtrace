@@ -47,7 +47,54 @@ def _pair_tables(
             pairs.append((o, r))
             o_left.remove(o)
             r_left.remove(r)
+
+    # 3) small uncaptioned tables whose numbers changed share too few tokens to pass (2).
+    # Pair them by row labels (first column), or by position when the same number of
+    # tables is left on both sides and each pair has the same shape.
+    by_position = (
+        {
+            o.index: r
+            for o, r in zip(
+                sorted(o_left, key=lambda t: t.index),
+                sorted(r_left, key=lambda t: t.index),
+                strict=True,
+            )
+        }
+        if len(o_left) == len(r_left)
+        else {}
+    )
+    for o in list(o_left):
+        match: Table | None = None
+        for r in r_left:
+            if (
+                _width(o) == _width(r)
+                and abs(len(o.rows) - len(r.rows)) <= 1
+                and jaccard(_first_column(o), _first_column(r)) >= CONTENT_MATCH
+            ):
+                match = r
+                break
+        if match is None:
+            same_place = by_position.get(o.index)
+            if (
+                same_place is not None
+                and any(same_place is t for t in r_left)
+                and _width(o) == _width(same_place) > 0
+                and len(o.rows) == len(same_place.rows)
+            ):
+                match = same_place
+        if match is not None:
+            pairs.append((o, match))
+            o_left.remove(o)
+            r_left.remove(match)
     return pairs, o_left, r_left
+
+
+def _width(table: Table) -> int:
+    return max((len(row) for row in table.rows), default=0)
+
+
+def _first_column(table: Table) -> frozenset[str]:
+    return token_set(" ".join(row[0] for row in table.rows if row))
 
 
 def _row_key(row: list[str]) -> str:

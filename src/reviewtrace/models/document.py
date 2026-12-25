@@ -60,6 +60,7 @@ class Paragraph(BaseModel):
     is_list_item: bool = False
     has_image: bool = False
     section_id: str = "S0"
+    citation_marks: int = 0  # footnote/endnote references and superscript citation numbers
 
 
 class Table(BaseModel):

@@ -32,12 +32,53 @@ _VALUE_NOT = re.compile(
     _I,
 )
 
+# Terse supervisor comments. Each asks for the anchored text itself to change.
+_REWRITE_RE = re.compile(
+    r"\b(re-?write|re-?cast|paraphrase|re-?word|re-?phrase|re-?draft|restate|re-?construct|"
+    r"rework|plagiari[sz]\w*|clarify (?:this|the) (?:sentence|statement|phrase|point)|"
+    r"align (?:this |it )?with (?:the |your )?(?:objectives?|aims?|research questions?|title))\b"
+    r"|^\W*\?{2,}\W*$",
+    _I,
+)
+# Language corrections named by a noun ("Grammar", "Tense", "Spelling", "Concord").
+_LANGUAGE_FIX_RE = re.compile(
+    r"\b(grammar|grammatical\w*|ungrammatical|tenses?|spelling|spelt|misspel\w*|punctuation|"
+    r"concord|syntax|sentence construction|wrong word|word choice|capitali[sz]\w*|"
+    r"no colons?|colons?|semi-?colons?|hyphenat\w*)\b",
+    _I,
+)
+# "Spell out LGA", "Write in full", "Expand the abbreviation".
+SPELL_OUT_RE = re.compile(
+    r"\b(spell (?:it |this |them )?out|write (?:it |this |them )?(?:out )?in full|in full\b|"
+    r"expand (?:the |this )?(?:abbreviation|acronym)|define (?:the |this )?(?:abbreviation|acronym)|"
+    r"abbreviations? (?:not|should be) (?:defined|spelt out|spelled out))",
+    _I,
+)
+# "Ref?", "Source?", "Citation?", "Reference needed", "Authority?".
+_CITE_QUERY_RE = re.compile(
+    r"\b(?:refs?|references?|sources?|citations?|authority|evidence)\s*\?"
+    r"|\b(?:citation|reference|source)s?\s+(?:needed|required|missing)\b"
+    r"|\b(?:unreferenced|uncited|no (?:citation|reference|source))\b",
+    _I,
+)
+
+# "215/410 is 52.4", "12 of 40 = 30%": the reviewer states the right value.
+_VALUE_COMPUTED = re.compile(
+    r"\b\d[\d,]*\s*(?:/|out\s+of|of)\s*\d[\d,]*\s*(?:is|=|equals|gives|makes)\s+\d", _I
+)
+
 # (pattern, category). The earliest match in the comment picks the primary category.
 _ACTION_RULES: list[tuple[re.Pattern[str], IssueCategory]] = [
+    (_CITE_QUERY_RE, C.CITE),
     (
-        re.compile(r"\b(remove|delete|omit|drop|eliminate|take out|get rid of|strike|cut)\b", _I),
+        re.compile(
+            r"\b(remove|delete|omit|drop|eliminate|take out|get rid of|strike|cut|expunge|"
+            r"discard|do away with)\b",
+            _I,
+        ),
         C.REMOVE,
     ),
+    (_REWRITE_RE, C.REWRITE),
     (re.compile(r"\b(replace|substitute|swap|rename|retitle)\b", _I), C.REPLACE),
     (re.compile(r"\bchange\b(?=[^.?!]*\b(?:to|into|with|from)\b)", _I), C.REPLACE),
     (re.compile(r"\b(move|relocate|reposition|shift)\b", _I), C.MOVE),
@@ -65,6 +106,8 @@ _ACTION_RULES: list[tuple[re.Pattern[str], IssueCategory]] = [
         ),
         C.CORRECT,
     ),
+    (SPELL_OUT_RE, C.CORRECT),
+    (_LANGUAGE_FIX_RE, C.REWRITE),
     (
         re.compile(
             r"\b(explain|justify|account for|elucidate|discuss|define|describe|outline|rationale for|"
@@ -75,7 +118,7 @@ _ACTION_RULES: list[tuple[re.Pattern[str], IssueCategory]] = [
     ),
     (
         re.compile(
-            r"\b(clarify|clarification|rephrase|reword|make clear|unclear|not clear|ambiguous|specify|"
+            r"\b(clarify|clarification|make clear|unclear|not clear|ambiguous|specify|"
             r"what do you mean|what is meant)\b",
             _I,
         ),
@@ -85,7 +128,9 @@ _ACTION_RULES: list[tuple[re.Pattern[str], IssueCategory]] = [
         re.compile(
             r"\b(add|include|provide|insert|incorporate|introduce|state|mention|supply|give|report|"
             r"present(?!\s+(?:study|research|work|paper|investigation|thesis|analysis|context))|"
-            r"list|quantify|missing|lacks?)\b",
+            r"list|quantify|missing|lacks?|"
+            r"show(?:\s+(?:the|your|all|us))?\s+(?:formulae?|workings?|calculations?|computations?|"
+            r"how|steps|derivation))\b",
             _I,
         ),
         C.ADD,
@@ -98,7 +143,8 @@ _ACTION_RULES: list[tuple[re.Pattern[str], IssueCategory]] = [
     (
         re.compile(
             r"\b(format\w*|font|spacing|margins?|indent\w*|typeface|line spacing|heading style|"
-            r"apa|harvard|mla|vancouver|chicago|ieee)\b",
+            r"apa|harvard|mla|vancouver|chicago|ieee|itali[cs]\w*|bold\w*|underlin\w*|shading|"
+            r"shaded|borders?|gridlines?|justif(?:y|ied) the text)\b",
             _I,
         ),
         C.REFORMAT,
@@ -117,6 +163,12 @@ _STAT_TOPIC = re.compile(
     _I,
 )
 _STYLE_TOPIC = re.compile(r"\b(apa|harvard|mla|vancouver|chicago|ieee|ama|turabian)\b", _I)
+# A request about how something looks, not what it says. Content changes are no evidence.
+FORMATTING_TOPIC = re.compile(
+    r"\b(apa|harvard|mla|vancouver|chicago|ieee|format\w*|shading|shaded|borders?|gridlines?|"
+    r"font|bold\w*|itali[cs]\w*|underlin\w*|spacing|indent\w*|alignment|landscape|portrait)\b",
+    _I,
+)
 _SUBJECTIVE = re.compile(
     r"\b(more (?:convincing|persuasive|rigorous|robust|compelling|critical|nuanced|coherent|concise|"
     r"precise|professional|academic)|convincing|persuasive|stronger|weaker|weak|awkward|flow|tone|"
@@ -159,7 +211,8 @@ ACTION_VERBS = (
     "summari[sz]e|outline|list|report|present|demonstrate|illustrate|link|relate|connect|address|"
     "rewrite|reword|rephrase|move|merge|split|restructure|verify|check|ensure|quantify|support|"
     "indicate|identify|acknowledge|introduce|reference|give|supply|insert|incorporate|consider|"
-    "reorder|rename|separate|combine|conclude|analyse|analyze|evaluate|elucidate|examine"
+    "reorder|rename|separate|combine|conclude|analyse|analyze|evaluate|elucidate|examine|"
+    "recast|re-cast|paraphrase|redraft|restate|rework|spell|write|expunge|italici[sz]e|align"
 )
 _VERB_START = f"(?:{ACTION_VERBS})"
 _CLAUSE_SPLIT = re.compile(
@@ -199,10 +252,22 @@ def classify(comment: str) -> Classification:
         if m:
             hits.append((m.start(), prio, cat))
     # A question ("Why 3, not 4?") asks about a value; a statement ("It is 3, not 4.") corrects it.
-    value_fix = _VALUE_NOT.search(text)
+    value_fix = _VALUE_NOT.search(text) or _VALUE_COMPUTED.search(text)
     if value_fix and not text.rstrip().endswith("?"):
         hits.append((value_fix.start(), len(_ACTION_RULES), C.CORRECT))
+        if _VALUE_COMPUTED.search(text):
+            hits = [h for h in hits if h[2] is not C.VERIFY]  # "check ...; 215/410 is 52.4"
     hits.sort()
+    # "Table 4.1 should be in APA format, no shading" asks about looks, not content.
+    if (
+        hits
+        and hits[0][2] in (C.CORRECT, C.UPDATE, C.REPLACE, C.VERIFY, C.ADD)
+        and any(c is C.REFORMAT for _, _, c in hits)
+        and FORMATTING_TOPIC.search(text)
+        and not value_fix
+        and not re.search(r"\bshould (?:be|read)\s+[\d$]", text, _I)
+    ):
+        hits.insert(0, (-1, -1, C.REFORMAT))
     subjective = bool(_SUBJECTIVE.search(text))
     directive = bool(_DIRECTIVE_HINT.search(text))
 
@@ -239,8 +304,10 @@ def classify(comment: str) -> Classification:
             primary = C.REFERENCE
     if primary in (C.CORRECT, C.UPDATE, C.ADD, C.VERIFY, C.REPLACE) and _TABLE_TOPIC.search(text):
         primary = C.TABLE
-    elif primary in (C.CORRECT, C.UPDATE, C.ADD, C.VERIFY, C.REPLACE) and _FIGURE_TOPIC.search(
-        text
+    elif (
+        primary in (C.CORRECT, C.UPDATE, C.ADD, C.VERIFY, C.REPLACE)
+        and _FIGURE_TOPIC.search(text)
+        and not _SHOW_WORKING.search(text)  # "how you arrived at this figure" = a number
     ):
         primary = C.FIGURE
     elif primary in (C.CORRECT, C.VERIFY, C.UPDATE, C.OTHER) and _STAT_TOPIC.search(text):
@@ -344,7 +411,24 @@ def build_sub_requirements(issue_id: str, comment: str) -> list[SubRequirement]:
     ]
 
 
+_SHOW_WORKING = re.compile(r"\b(formulae?|workings?|calculations?|how you (?:arrived|got))\b", _I)
+
+
+def is_acknowledgement(comment: str) -> bool:
+    """True for praise or a bare acknowledgement ("Good", "Ok", "Noted")."""
+    text = comment.strip()[:MAX_ANALYSIS_CHARS]
+    return bool(_PRAISE.match(text)) and not _DIRECTIVE_HINT.search(text)
+
+
 def looks_like_request(sentence: str) -> bool:
     """True for sentences that read as a request (used to filter prose review reports)."""
     s = sentence.strip()[:MAX_ANALYSIS_CHARS]
-    return bool(_DIRECTIVE_HINT.search(s) or _VERB_RE.match(strip_lead(s)))
+    if _DIRECTIVE_HINT.search(s) or _VERB_RE.match(strip_lead(s)):
+        return True
+    # Terse supervisor notes: "Grammar.", "Tense", "Source?", "Ref?".
+    short = len(s.split()) <= 4
+    return short and bool(
+        _CITE_QUERY_RE.search(s)
+        or _LANGUAGE_FIX_RE.match(s.strip(" -•*\t"))
+        or _REWRITE_RE.search(s)
+    )

@@ -61,6 +61,10 @@ _NUM_FROM_TO = re.compile(rf"from\s+({_NUM})\s+to\s+({_NUM})", _I)
 _NUM_SHOULD_BE = re.compile(
     rf"(?:should\s+(?:be|read|say)|must\s+be|is\s+actually|are\s+actually)\s+({_NUM})", _I
 )
+# "Check this percentage; 215/410 is 52.4": the reviewer worked out the right value.
+_NUM_COMPUTED = re.compile(
+    rf"\b\d[\d,]*\s*(?:/|out\s+of|of)\s*\d[\d,]*\s*(?:is|=|equals|gives|makes)\s+({_NUM})", _I
+)
 # "Staffing should read 34; the earlier draft number of 43 is out of date."
 _NUM_OUTDATED = re.compile(
     rf"({_NUM})\s+(?:is|are|was|were)\s+(?:now\s+)?(?:out[ -]of[ -]date|outdated|wrong|incorrect|"
@@ -223,7 +227,7 @@ def parse_request(text: str, want_concepts: bool = False) -> RequestSpec:
                     else:
                         spec.numeric_correction = (old_value, new_value)
                 else:
-                    m2 = _NUM_SHOULD_BE.search(text)
+                    m2 = _NUM_SHOULD_BE.search(text) or _NUM_COMPUTED.search(text)
                     if m2:
                         new_value = _clean_number(m2.group(1))
                         stale = _NUM_OUTDATED.search(text)

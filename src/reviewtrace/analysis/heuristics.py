@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from reviewtrace.analysis.classifier import FORMATTING_TOPIC, SPELL_OUT_RE, is_acknowledgement
 from reviewtrace.analysis.confidence import (
     RuleStrength,
     TargetQuality,
@@ -38,7 +39,7 @@ from reviewtrace.analysis.evidence_finder import (
 )
 from reviewtrace.analysis.request_spec import RequestSpec, parse_request
 from reviewtrace.extractors.docx import caption_info
-from reviewtrace.models.diff import ChangeKind, TableChange, TableChangeKind
+from reviewtrace.models.diff import ChangeKind, ParagraphChange, TableChange, TableChangeKind
 from reviewtrace.models.document import Location, TrackedKind
 from reviewtrace.models.evidence import Evidence, EvidenceDirection, EvidenceType
 from reviewtrace.models.finding import Confidence, Finding, Status
@@ -711,6 +712,18 @@ def _replace_or_correct(
 
 
 def _table(text: str, spec: RequestSpec, target: Target, ctx: AuditContext) -> Assessment:
+    if FORMATTING_TOPIC.search(text) and spec.numeric_correction is None and not spec.numbers:
+        return Assessment(
+            Status.NOT_ASSESSABLE,
+            RS.STRUCTURAL,
+            "The comment is about how the table looks (style, shading, borders or fonts). "
+            "Formatting is not compared, and content changes are not evidence for it.",
+            "formatting",
+        )
+    return _table_content(text, spec, target, ctx)
+
+
+def _table_content(text: str, spec: RequestSpec, target: Target, ctx: AuditContext) -> Assessment:
     table = target.table
     if (
         table is None
@@ -1397,6 +1410,7 @@ def _verb(category: IssueCategory) -> str:
         C.EXPAND: "Expand the text",
         C.EXPLAIN: "Provide the explanation",
         C.CLARIFY: "Clarify the text",
+        C.REWRITE: "Revise the anchored text",
     }.get(category, "Address the request")
 
 
@@ -1585,6 +1599,286 @@ def _section_change_evidence(ctx: AuditContext, scope: Scope, target: Target) ->
 
 
 # =================================================================================
+# REWRITE / SPELL OUT / CITE: requests about the anchored text itself
+# =================================================================================
+
+# Requests to reword the text: a light edit (one or two words) is not a rewrite.
+_FULL_REWRITE = re.compile(
+    r"\b(re-?write|re-?cast|paraphrase|re-?word|re-?phrase|re-?draft|restate|re-?construct|rework|"
+    r"plagiari[sz]\w*)\b",
+    re.I,
+)
+REWRITE_MAX_SIMILARITY = 0.9
+_ABBREVIATION = re.compile(r"\b[A-Z][A-Z0-9&]{1,7}s?\b")
+# Kept linear on long text: parentheses are capped at 200 characters and checked in two steps.
+_PAREN = re.compile(r"\(([^()]{1,200})\)")
+_PAREN_AUTHOR = re.compile(r"[A-Z][A-Za-z'\-]+")
+_PAREN_YEAR = re.compile(r"\b(?:19|20)\d{2}[a-z]?\b")
+_NARRATIVE_CITE = re.compile(
+    r"\b[A-Z][A-Za-z'\-]{0,40}(?:\s+et\s+al\.?|\s+(?:and|&)\s+[A-Z][A-Za-z'\-]{0,40})?"
+    r"\s+\((?:19|20)\d{2}[a-z]?\)"
+)
+_NUMERIC_CITE = re.compile(r"\[\s*\d{1,3}(?:\s*[,\-–]\s*\d{1,3})*\s*\]")
+
+
+def _anchored_changes(target: Target, ctx: AuditContext) -> list:  # type: ignore[type-arg]
+    return changes_for_paragraphs(ctx, target.original_paragraphs)
+
+
+def _rewrite(text: str, spec: RequestSpec, target: Target, ctx: AuditContext) -> Assessment:
+    """Rewrite / recast / rephrase / grammar / tense: the anchored text itself must change.
+
+    Text added elsewhere does not count, so an unchanged anchor is UNRESOLVED.
+    """
+    if target.table is not None:
+        change = _find_table_change(ctx, target.table.index)
+        if change is not None and change.kind is TableChangeKind.UNCHANGED:
+            return Assessment(
+                Status.UNRESOLVED,
+                RS.DETERMINISTIC,
+                "The comment asks for the text in this table to be revised, but the table is unchanged.",
+                "rewrite-unchanged",
+                [Evidence(type=EvidenceType.NO_CHANGE, direction=X, explanation="table unchanged")],
+                remaining="Revise the table text as requested.",
+            )
+        return _generic_change(text, spec, target, ctx, C.REWRITE)
+    if not target.original_paragraphs:
+        return _generic_change(text, spec, target, ctx, C.REWRITE)
+    changes = _anchored_changes(target, ctx)
+    changed = [c for c in changes if c.changed]
+    if not changed:
+        return Assessment(
+            Status.UNRESOLVED,
+            RS.DETERMINISTIC,
+            "The comment asks for the anchored text to be revised, but it is unchanged in the "
+            "revised document. Text added elsewhere does not count.",
+            "rewrite-unchanged",
+            [ev_change(ctx, c, X, "anchored text unchanged") for c in changes[:3]],
+            remaining="Revise the anchored text as requested.",
+        )
+    replacements = [
+        r for c in changed if c.kind is ChangeKind.REMOVED for r in _added_in_place(ctx, c)
+    ]
+    if all(c.kind is ChangeKind.REMOVED for c in changed) and replacements:
+        return Assessment(
+            Status.RESOLVED,
+            RS.STRUCTURAL,
+            "The anchored text was replaced by newly written text in the same place. ReviewTrace "
+            "does not judge whether the new wording is correct, so a person should read it.",
+            "rewrite-replaced",
+            [ev_change(ctx, c, S, "replaced in place") for c in (changed + replacements)[:3]],
+        )
+    if all(c.kind is ChangeKind.REMOVED for c in changed):
+        return Assessment(
+            Status.NEEDS_REVIEW,
+            RS.STRUCTURAL,
+            "The anchored text was deleted rather than revised; whether that answers the comment "
+            "needs review.",
+            "rewrite-deleted",
+            [ev_change(ctx, c, CTX) for c in changed[:3]],
+        )
+    light = [
+        c
+        for c in changed
+        if c.kind is ChangeKind.MODIFIED and c.similarity >= REWRITE_MAX_SIMILARITY
+    ]
+    if _FULL_REWRITE.search(text) and len(light) == len(changed):
+        return Assessment(
+            Status.NEEDS_REVIEW,
+            RS.STRUCTURAL,
+            "The comment asks for the text to be rewritten, but the anchored text was only lightly "
+            "edited; whether that is enough needs review.",
+            "rewrite-light-edit",
+            [ev_change(ctx, c, CTX) for c in changed[:3]],
+        )
+    return Assessment(
+        Status.RESOLVED,
+        RS.STRUCTURAL,
+        "The anchored text was revised. ReviewTrace does not judge whether the new wording is "
+        "correct, so a person should read it.",
+        "rewrite-changed",
+        [ev_change(ctx, c, S) for c in changed[:3]],
+    )
+
+
+def _added_in_place(ctx: AuditContext, removed: ParagraphChange) -> list[ParagraphChange]:
+    """Paragraphs added exactly where a removed paragraph used to be (a full rewrite)."""
+    if removed.original is None:
+        return []
+    by_orig = {c.original: c for c in ctx.diff.paragraphs if c.original is not None}
+
+    def neighbour(step: int) -> int | None:
+        n = removed.original + step  # type: ignore[operator]
+        while n in by_orig:
+            if by_orig[n].revised is not None:
+                return by_orig[n].revised
+            n += step
+        return None
+
+    lo, hi = neighbour(-1), neighbour(1)
+    if lo is None and hi is None:
+        return []
+    return [
+        c
+        for c in ctx.diff.paragraphs
+        if c.kind is ChangeKind.ADDED
+        and c.revised is not None
+        and (lo is None or c.revised > lo)
+        and (hi is None or c.revised < hi)
+        and not c.is_heading
+    ]
+
+
+def _expanded(abbr: str, text: str) -> bool:
+    """True if `text` spells out `abbr`: "Local Government Area (LGA)" or the words alone."""
+    letters = abbr.rstrip("s")
+    m = re.search(rf"\(\s*{re.escape(abbr)}\s*\)", text)
+    if m and re.search(r"\w", text[max(0, m.start() - 80) : m.start()]):
+        return True
+    words = [
+        w
+        for w in re.findall(r"[A-Za-z][A-Za-z'\-]*", text)
+        if w.lower() not in {"of", "and", "the", "for", "in", "on", "&"}
+    ]
+    n = len(letters)
+    for i in range(len(words) - n + 1):
+        if "".join(w[0] for w in words[i : i + n]).upper() == letters.upper() and any(
+            w[0].isupper() for w in words[i : i + n]
+        ):
+            return True
+    return False
+
+
+def _spell_out(text: str, spec: RequestSpec, target: Target, ctx: AuditContext) -> Assessment:
+    """ "Spell out LGA at first use", "Write in full": the abbreviation must be expanded."""
+    if not target.original_paragraphs:
+        return _generic_change(text, spec, target, ctx, C.CORRECT)
+    changes = _anchored_changes(target, ctx)
+    original = " ".join(c.original_text for c in changes)
+    revised = " ".join(c.revised_text for c in changes if c.revised is not None)
+    named = [a for a in _ABBREVIATION.findall(text) if a not in {"I", "OK"}]
+    abbrs = named or [a for a in _ABBREVIATION.findall(original) if a not in {"I"}]
+    if not any(c.changed for c in changes):
+        return Assessment(
+            Status.UNRESOLVED,
+            RS.DETERMINISTIC,
+            "The comment asks for an abbreviation to be written in full, but the anchored text is unchanged.",
+            "spell-out",
+            [ev_change(ctx, c, X, "anchored text unchanged") for c in changes[:3]],
+            remaining=f"Write {', '.join(abbrs) or 'the abbreviation'} in full.",
+        )
+    if abbrs and all(_expanded(a, revised) and not _expanded(a, original) for a in abbrs):
+        return Assessment(
+            Status.RESOLVED,
+            RS.LEXICAL,
+            f"{', '.join(abbrs)} is now written in full in the anchored text.",
+            "spell-out",
+            [ev_change(ctx, c, S) for c in changes if c.changed][:3],
+        )
+    return Assessment(
+        Status.NEEDS_REVIEW,
+        RS.STRUCTURAL,
+        "The anchored text was changed, but "
+        + (
+            f"{', '.join(abbrs)} could not be confirmed as written in full."
+            if abbrs
+            else "no abbreviation was identified."
+        ),
+        "spell-out",
+        [ev_change(ctx, c, CTX) for c in changes if c.changed][:3],
+    )
+
+
+def _citation_markers(text: str, marks: int = 0) -> int:
+    """Count author-date citations, bracketed numbers and superscript/note markers."""
+    parenthetical = sum(
+        1
+        for m in _PAREN.finditer(text)
+        if _PAREN_AUTHOR.search(m.group(1)) and _PAREN_YEAR.search(m.group(1))
+    )
+    return (
+        parenthetical
+        + len(_NARRATIVE_CITE.findall(text))
+        + len(_NUMERIC_CITE.findall(text))
+        + marks
+    )
+
+
+def _cite_in_place(text: str, target: Target, ctx: AuditContext) -> Assessment | None:
+    """ "Cite", "Source?", "Ref?": did the anchored sentence gain a citation?
+
+    A citation is an author-date reference, a bracketed number, a superscript number or a
+    footnote/endnote reference. Returns None when the comment is not anchored to text.
+    """
+    if not target.original_paragraphs or target.table is not None:
+        return None
+    changes = _anchored_changes(target, ctx)
+    if not changes:
+        return None
+    before = after = 0
+    for c in changes:
+        o_par = ctx.original.paragraph(c.original) if c.original else None
+        r_par = ctx.revised.paragraph(c.revised) if c.revised else None
+        before += _citation_markers(c.original_text, o_par.citation_marks if o_par else 0)
+        if c.revised is not None:
+            after += _citation_markers(c.revised_text, r_par.citation_marks if r_par else 0)
+    if after > before:
+        return Assessment(
+            Status.RESOLVED,
+            RS.LEXICAL,
+            f"The anchored text gained a citation ({before} → {after} citation marker(s)). "
+            "Whether the source supports the claim is not checked.",
+            "cite-in-place",
+            [ev_change(ctx, c, S) for c in changes if c.changed][:3],
+        )
+    if not any(c.changed for c in changes):
+        return Assessment(
+            Status.UNRESOLVED,
+            RS.DETERMINISTIC,
+            "The comment asks for a citation, but the anchored text is unchanged. A reference "
+            "added elsewhere does not cite this sentence.",
+            "cite-in-place",
+            [ev_change(ctx, c, X, "anchored text unchanged") for c in changes[:3]],
+            remaining="Add a citation to the anchored sentence.",
+        )
+    if all(c.kind is ChangeKind.REMOVED for c in changes if c.changed):
+        return Assessment(
+            Status.NEEDS_REVIEW,
+            RS.STRUCTURAL,
+            "The sentence that needed a citation was deleted; whether that answers the comment needs review.",
+            "cite-in-place",
+            [ev_change(ctx, c, CTX) for c in changes if c.changed][:3],
+        )
+    return Assessment(
+        Status.UNRESOLVED,
+        RS.LEXICAL,
+        "The anchored text was edited, but no citation (author-date, bracketed number, "
+        "superscript or note reference) was added to it.",
+        "cite-in-place",
+        [ev_change(ctx, c, X, "no citation added") for c in changes if c.changed][:3],
+        remaining="Add a citation to the anchored sentence.",
+    )
+
+
+def _unclear_but_unchanged(target: Target, ctx: AuditContext) -> Assessment | None:
+    """A comment whose request is unclear, anchored to text nobody touched."""
+    if not target.original_paragraphs or target.table is not None:
+        return None
+    changes = _anchored_changes(target, ctx)
+    if not changes or any(c.changed for c in changes):
+        return None
+    return Assessment(
+        Status.UNRESOLVED,
+        RS.STRUCTURAL,
+        "ReviewTrace could not tell what this comment asks for, but the text it is attached to "
+        "was not changed at all.",
+        "unclear-unchanged",
+        [ev_change(ctx, c, X, "anchored text unchanged") for c in changes[:3]],
+        quality=TargetQuality.SECTION,  # keeps confidence LOW
+    )
+
+
+# =================================================================================
 # dispatch, finalisation, aggregation
 # =================================================================================
 
@@ -1599,6 +1893,10 @@ def _assess_part(
             Status.NOT_ASSESSABLE, RS.STRUCTURAL, "The comment is empty.", "empty-comment"
         )
     if not issue.actionable:
+        if not is_acknowledgement(text):
+            unclear = _unclear_but_unchanged(target, ctx)
+            if unclear is not None:
+                return unclear
         return Assessment(
             Status.NOT_ASSESSABLE,
             RS.STRUCTURAL,
@@ -1607,12 +1905,20 @@ def _assess_part(
         )
     if category is C.REMOVE:
         return _remove(text, spec, target, ctx)
+    if category is C.REWRITE:
+        return _rewrite(text, spec, target, ctx)
+    if category is C.CORRECT and SPELL_OUT_RE.search(text) and spec.numeric_correction is None:
+        return _spell_out(text, spec, target, ctx)
     if category in (C.REPLACE, C.CORRECT):
         return _replace_or_correct(text, spec, target, ctx, category)
     if category is C.TABLE:
         return _table(text, spec, target, ctx)
     if category is C.FIGURE:
         return _figure(spec, target, ctx)
+    if category is C.CITE and not _CITE_PAT.search(text):
+        in_place = _cite_in_place(text, target, ctx)
+        if in_place is not None:
+            return in_place
     if category in (C.REFERENCE, C.CITE):
         return _with_change(
             _reference(text, spec, target, ctx, category), ctx.diff.references.changed

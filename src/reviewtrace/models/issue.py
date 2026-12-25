@@ -21,6 +21,7 @@ class IssueCategory(str, Enum):
     EXPAND = "EXPAND"
     EXPLAIN = "EXPLAIN"
     CLARIFY = "CLARIFY"
+    REWRITE = "REWRITE"  # revise the anchored text in place: rewrite, recast, rephrase, grammar
     CORRECT = "CORRECT"
     REMOVE = "REMOVE"
     REPLACE = "REPLACE"
